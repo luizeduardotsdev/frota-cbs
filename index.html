@@ -863,6 +863,258 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
 <div class="toast" id="toast" role="status" hidden><span id="toast-t"></span><button type="button" id="toast-a" hidden></button></div>
 <div class="sr" id="live" role="status" aria-live="polite"></div>
 <script>
+/* ======================= CALC:START =======================
+   Cálculo do Dimensionador de Frota CB: funções puras, sem tela.
+   Esta parte é testada sozinha por tests/calc.test.mjs.
+   Unidades internas: ciclo em minutos, prazo em horas, carga em t. */
+var Calc = (function () {
+  'use strict';
+  var EPS = 1e-9;
+  var f1 = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+
+  /* ---------- leitura de números no formato brasileiro ---------- */
+  function blank(s) { return String(s == null ? '' : s).trim() === ''; }
+  function parse(s) {
+    s = String(s == null ? '' : s).trim().replace(/\s/g, '');
+    if (!s) return NaN;
+    if (s.indexOf(',') > -1) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+    return Number(s);
+  }
+  /* percentual: vazio vale 100 */
+  function pct(s) { return blank(s) ? 100 : parse(s); }
+  /* formato Horas: 1:30, 1,30, 1.30 ou 1h30 = 1,5 h; minutos de 0 a 59 */
+  function parseHM(t) {
+    t = String(t == null ? '' : t).trim().replace(/\s+/g, '');
+    if (!t) return NaN;
+    var m = /^(\d+)[:.,hH](\d{1,2})(min)?$/.exec(t);
+    if (m) { var mm = Number(m[2]); return mm < 60 ? Number(m[1]) + mm / 60 : NaN; }
+    if (/^\d+[hH]?$/.test(t)) return parseInt(t, 10);
+    return NaN;
+  }
+  function toHM(hDec) { var tot = Math.round(hDec * 60), h = Math.floor(tot / 60), m = tot - h * 60; return h + ':' + (m < 10 ? '0' : '') + m; }
+  function fmtIn(v) { return String(v).replace('.', ','); }
+  /* ciclo digitado -> horas decimais (NaN se inválido) */
+  function cicloH(t, un) { return un === 'hm' ? parseHM(t) : parse(t); }
+  function hasKeys(o) { for (var k in o) return true; return false; }
+
+  /* ---------- núcleo ---------- */
+  function solve(meta, horas, ciclo, cap, ef) {
+    var vf = horas * 60 * ef / ciclo;
+    var vi = Math.floor(vf + EPS);
+    var viag = Math.ceil(meta / cap - EPS);
+    return { vf: vf, vi: vi, viag: viag, cbsFrac: Math.ceil(viag / vf - EPS), cbsInt: vi > 0 ? Math.ceil(viag / vi) : null };
+  }
+  function pick(s, mode) {
+    if (mode === 'int' && s.cbsInt !== null) return { cbs: s.cbsInt, per: s.vi, forced: false };
+    return { cbs: s.cbsFrac, per: s.vf, forced: mode === 'int' };
+  }
+
+  /* Campos comuns às duas visões, já com DF, UF e a frota (se a comparação estiver ligada).
+     UF entra junto com a eficiência; a frota informada roda frota × DF (para baixo). */
+  function frotaOn(v) { return v.cmp === '1' || (v.tab === 'multi' && v.metodo === 'share' && v.semmeta === '1'); }
+  function readCommon(v, keys) {
+    var n = {}, inv = {};
+    keys.forEach(function (k) {
+      n[k] = parse(v[k]);
+      if (!blank(v[k]) && isNaN(n[k])) inv[k] = 1;
+    });
+    var df = pct(v.df), uf = pct(v.uf), duInv = {};
+    if (!(df > 0 && df <= 100)) duInv.df = 1;
+    if (!(uf > 0 && uf <= 100)) duInv.uf = 1;
+    var efRaw = pct(v.ef);
+    if (isNaN(n.erro)) n.erro = 0;
+    if (isNaN(n.res)) n.res = 0;
+    n.ef = efRaw;
+    if (!(n.horas > 0)) inv.horas = 1;
+    if (!(n.meta > 0)) inv.meta = 1;
+    if (!(n.cap > 0)) inv.cap = 1;
+    if (!(n.ef > 0 && n.ef <= 100)) inv.ef = 1;
+    if (!(n.erro >= 0 && n.erro <= 100)) inv.erro = 1;
+    if (!(n.res >= 0 && n.res <= 100)) inv.res = 1;
+    var fr = frotaOn(v) ? parse(v.frota) : NaN;
+    if ((frotaOn(v) && !blank(v.frota) && isNaN(fr)) || (!isNaN(fr) && fr < 0)) inv.frota = 1;
+    var efTot = (!duInv.uf && efRaw > 0 && efRaw <= 100) ? efRaw * (uf / 100) / 100 : efRaw / 100;
+    var op = (!duInv.df && fr > 0) ? Math.floor(fr * (df / 100) + EPS) : fr;
+    n.frota = fr;
+    return { n: n, inv: inv, duInv: duInv, df: df / 100, uf: uf / 100, ef: efTot, frota: fr, op: op };
+  }
+  /* Aplica DF/reserva ao resultado: CBs a escalar e frota nominal x frota rodando */
+  function finish(a, r, need) {
+    a.df = r.df; a.uf = r.uf; a.need = need;
+    a.cbsDF = Math.ceil(need / r.df - EPS);
+    a.escalar = a.cbsDF + Math.ceil(need * a.n.res / 100 - EPS);
+    if (r.frota > 0) a.n.frota = r.frota;
+    if (a.fleet) { a.fleet.Nop = a.fleet.N; a.fleet.N = Math.round(r.frota); a.fleet.df = r.df; a.fleet.faltaCb = Math.max(0, a.cbsDF - a.fleet.N); }
+    return a;
+  }
+  function fail(inv, msg) { var o = { ok: false, invalid: inv }; if (msg) o.msg = msg; return o; }
+
+  /* ---------- uma frente ---------- */
+  function analyze(v) {
+    var r = readCommon(v, ['erro', 'horas', 'meta', 'cap', 'res', 'real', 'dec']), n = r.n, inv = r.inv;
+    var un = v.un === 'hm' ? 'hm' : 'h';
+    var ch = cicloH(v.ciclo, un);
+    n.ciclo = ch;
+    if (!(ch > 0)) inv.ciclo = 1;
+    ['real', 'dec'].forEach(function (k) { if (!isNaN(n[k]) && n[k] < 0) inv[k] = 1; });
+    if (hasKeys(inv) || hasKeys(r.duInv)) return fail(Object.assign(inv, r.duInv));
+
+    var mode = v.modo === 'frac' ? 'frac' : 'int', ef = r.ef;
+    var cicloBase = ch * 60;
+    var cicloEf = cicloBase * (1 + n.erro / 100);
+    var sol = solve(n.meta, n.horas, cicloEf, n.cap, ef);
+    var c = pick(sol, mode);
+    var a = { ok: true, invalid: {}, n: n, un: un, mode: mode, ef: ef, cicloBase: cicloBase, cicloEf: cicloEf, sol: sol, c: c };
+    a.capFrota = c.cbs * c.per * n.cap;
+
+    a.fleet = null;
+    if (r.op > 0) {
+      var N = Math.round(r.op);
+      var rounds = (mode === 'int' && !c.forced) ? Math.ceil(sol.viag / N) : sol.viag / N;
+      var hClose = rounds * cicloEf / 60 / ef;
+      var capF = N * c.per * n.cap;
+      a.fleet = { N: N, capF: capF, ok: N >= c.cbs, faltaT: Math.max(0, n.meta - capF), faltaCb: 0, hClose: hClose, extra: hClose - n.horas };
+    }
+
+    a.track = null;
+    if (!isNaN(n.real)) {
+      if (!(n.dec > 0)) a.track = { need: 'dec' };
+      else {
+        var hRest = n.horas - n.dec, restante = Math.max(0, n.meta - n.real), ritmo = n.real / n.dec;
+        var t = { ritmo: ritmo, proj: ritmo * n.horas, restante: restante, hRest: hRest, done: restante === 0, over: hRest <= 0 && restante > 0, ritmoNec: hRest > 0 ? restante / hRest : null };
+        t.onTrack = t.proj >= n.meta - 1e-6;
+        if (!t.done && hRest > 0) {
+          var c2 = pick(solve(restante, hRest, cicloEf, n.cap, ef), mode);
+          t.cbsRest = c2.cbs;
+          t.faltaCb = r.frota > 0 ? Math.max(0, Math.ceil(c2.cbs / r.df - EPS) - Math.round(r.frota)) : null;
+        }
+        a.track = t;
+      }
+    }
+    return finish(a, r, c.cbs);
+  }
+
+  /* Distribui N CBs entre as frentes, proporcional à necessidade de cada uma (maior resto) */
+  function spread(rows, N) {
+    var total = rows.reduce(function (t, x) { return t + x.cbs; }, 0), out = rows.map(function () { return 0; });
+    if (total <= 0) return out;
+    if (N >= total) return rows.map(function (x) { return x.cbs; });
+    var q = rows.map(function (x) { return x.cbs / total * N; }), left = N;
+    q.forEach(function (val, i) { out[i] = Math.min(rows[i].cbs, Math.floor(val)); left -= out[i]; });
+    var ord = q.map(function (val, i) { return { i: i, f: val - Math.floor(val) }; }).sort(function (a, b) { return b.f - a.f || a.i - b.i; });
+    for (var g = 0; g < 1000 && left > 0; g++) {
+      var moved = false;
+      for (var k = 0; k < ord.length && left > 0; k++) {
+        var i = ord[k].i;
+        if (out[i] < rows[i].cbs) { out[i]++; left--; moved = true; }
+      }
+      if (!moved) break;
+    }
+    return out;
+  }
+  /* Reparte os CBs extras da escala (DF e reserva) entre as frentes */
+  function spreadExtra(rows, total, extra) {
+    rows.forEach(function (x) { x.res = 0; });
+    if (!(extra > 0 && total > 0)) return;
+    var left = extra, q = rows.map(function (x, i) { var y = x.cbs / total * extra; x.res = Math.floor(y); left -= x.res; return { i: i, f: y - Math.floor(y) }; });
+    q.sort(function (p, s) { return s.f - p.f || p.i - s.i; });
+    for (var j = 0; j < left; j++) rows[q[j % q.length].i].res++;
+  }
+
+  /* ---------- várias frentes ---------- */
+  function analyzeMulti(v) {
+    var r = readCommon(v, ['erro', 'horas', 'meta', 'cap', 'res']), n = r.n, inv = r.inv;
+    var fr = Array.isArray(v.fronts) ? v.fronts : [];
+    var un = v.un === 'hm' ? 'hm' : 'h', mode = v.modo === 'frac' ? 'frac' : 'int', metodo = v.metodo === 'share' ? 'share' : 'tons', ef = r.ef;
+    var sem = metodo === 'share' && v.semmeta === '1';
+    if (metodo === 'tons' || sem) delete inv.meta;
+    var rows = fr.map(function (f, i) {
+      var c = cicloH(f.c, un), p = parse(f.p), t = parse(f.t);
+      if (!(c > 0)) inv['fc' + i] = 1;
+      if (!blank(f.p) && !(p >= 0)) inv['fp' + i] = 1;
+      if (!blank(f.t) && !(t >= 0)) inv['ft' + i] = 1;
+      var cb = (c > 0 ? c : 1) * 60, ce = cb * (1 + n.erro / 100), vf = n.horas * 60 * ef / ce;
+      return { name: String(f.n || '').trim() || 'Frente ' + (i + 1), cicloBase: cb, cicloEf: ce, vf: vf, vi: Math.floor(vf + EPS), p: isNaN(p) ? null : p, t: isNaN(t) ? 0 : t, cbs: 0, share: 0, target: 0 };
+    });
+    var w = null, sumW = 0;
+    if (metodo === 'tons') {
+      n.meta = rows.reduce(function (s, x) { return s + x.t; }, 0);
+      if (!(n.meta > 0)) inv.ft0 = 1;
+    } else {
+      var anyP = rows.some(function (x) { return x.p !== null; });
+      w = rows.map(function (x) { return anyP ? (x.p || 0) : 1; });
+      sumW = w.reduce(function (s, x) { return s + x; }, 0);
+      if (!(sumW > 0)) inv.fp0 = 1;
+    }
+    var du = r.duInv, duBad = hasKeys(du);
+    if (hasKeys(inv)) return fail(Object.assign(inv, du));
+
+    if (sem) {
+      /* Sem meta: maior produção total mantendo os percentuais, com os CBs rodando */
+      if (!(r.op > 0)) return fail(Object.assign({ frota: 1 }, du), duBad ? null : 'Informe os CBs disponíveis para calcular quanto a frota produz no prazo.');
+      var forced0 = mode === 'int' && rows.every(function (x) { return x.vi === 0; });
+      var N0 = Math.round(r.op), cc = rows.map(function () { return 0; }), act = [];
+      var aa = rows.map(function (x, i) {
+        var y = ((mode === 'int' && !forced0 && x.vi > 0) ? x.vi : x.vf) * n.cap, sh = w[i] / sumW;
+        if (sh > 0) act.push(i);
+        return sh > 0 ? y / sh : 0;
+      });
+      for (var k0 = 0; k0 < N0; k0++) {
+        var bi = -1, bv = Infinity;
+        act.forEach(function (i) { var val = cc[i] * aa[i]; if (val < bv - EPS) { bv = val; bi = i; } });
+        cc[bi]++;
+      }
+      var T = Math.min.apply(null, act.map(function (i) { return cc[i] * aa[i]; }));
+      if (!(T > 0)) return fail(Object.assign({ frota: 1 }, du), duBad ? null : 'A frota precisa ter ao menos 1 CB para cada frente com percentual maior que zero.');
+      n.meta = T;
+    }
+
+    if (duBad) return fail(du);
+    var forced = mode === 'int' && rows.every(function (x) { return x.vi === 0; }), notes = [];
+    rows.forEach(function (x, i) {
+      x.noTrip = mode === 'int' && !forced && x.vi === 0;
+      x.per = (mode === 'int' && !forced && !x.noTrip) ? x.vi : x.vf;
+      x.yield = x.per * n.cap;
+      x.share = metodo === 'share' ? w[i] / sumW : x.t / n.meta;
+      x.target = metodo === 'share' ? n.meta * x.share : x.t;
+      if (x.target > 0) {
+        x.fallback = x.noTrip;
+        x.cbs = Math.ceil(x.target / x.yield - EPS);
+      }
+      x.trips = x.cbs * x.per; x.tons = x.cbs * x.yield;
+    });
+    if (metodo === 'share' && Math.abs(sumW - 100) > 0.01 && rows.some(function (x) { return x.p !== null; })) notes.push('As parcelas somam ' + f1.format(sumW) + '% e foram ajustadas para 100%.');
+
+    var total = 0, tons = 0, wsum = 0;
+    rows.forEach(function (x) { total += x.cbs; tons += x.tons; wsum += x.cbs * x.cicloBase; });
+    var a = { ok: true, multi: true, semmeta: sem, invalid: {}, n: n, un: un, mode: mode, metodo: metodo, forced: forced, rows: rows, total: total, tons: tons, notes: notes,
+      avgCiclo: total > 0 ? wsum / total : 0 };
+    a.noTrip = rows.filter(function (x) { return x.fallback; }).map(function (x) { return x.name; });
+
+    a.fleet = null;
+    if (r.op > 0) {
+      var N = Math.round(r.op), sp = spread(rows, N), gap = 0, used = 0;
+      sp.forEach(function (c, i) {
+        var x = rows[i], cap = c * x.yield;
+        x.cbsFleet = c; used += c;
+        x.fleetPct = x.target > 0 ? Math.min(100, cap / x.target * 100) : 100;
+        gap += Math.max(0, x.target - cap);
+      });
+      a.fleet = { N: N, used: used, leftover: N - used, ok: gap <= 1e-6, faltaT: gap, capF: n.meta - gap, faltaCb: 0 };
+    }
+    finish(a, r, total);
+    spreadExtra(rows, total, a.escalar - total);
+    return a;
+  }
+  function analyzeAny(v) { return v.tab === 'multi' ? analyzeMulti(v) : analyze(v); }
+
+  return { parse: parse, pct: pct, parseHM: parseHM, toHM: toHM, fmtIn: fmtIn, solve: solve, pick: pick, spread: spread, frotaOn: frotaOn,
+    analyze: analyze, analyzeMulti: analyzeMulti, analyzeAny: analyzeAny };
+})();
+if (typeof module === 'object' && module.exports) module.exports = Calc;
+/* ======================= CALC:END ======================= */
+
 (function () {
   'use strict';
   /* fontes (Barlow Condensed + IBM Plex Sans): carregadas sem bloquear a primeira pintura; se não carregarem, entram as fontes do sistema */
@@ -888,263 +1140,17 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
   function sget(k) { try { return localStorage.getItem(k); } catch (e) { return mem[k] || null; } }
   function sset(k, v) { try { localStorage.setItem(k, v); } catch (e) { mem[k] = v; } }
 
-  /* ---------- números no formato brasileiro ---------- */
-  function parse(s) {
-    s = String(s == null ? '' : s).trim().replace(/\s/g, '');
-    if (!s) return NaN;
-    if (s.indexOf(',') > -1) s = s.replace(/\./g, '').replace(',', '.');
-    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
-    return Number(s);
-  }
-  function fmtIn(v) { return String(v).replace('.', ','); }
-  function fmtC(min, un) { return un === 'h' ? f2.format(min / 60) + ' h' : f1.format(min) + ' min'; }
+  /* ---------- ponte com o cálculo (Calc, acima) ---------- */
+  var parse = Calc.parse, pct = Calc.pct, parseHM = Calc.parseHM, toHM = Calc.toHM, fmtIn = Calc.fmtIn,
+    solve = Calc.solve, pick = Calc.pick, analyze = Calc.analyze, analyzeMulti = Calc.analyzeMulti, analyzeAny = Calc.analyzeAny;
   function plural(n, a, b) { return n === 1 ? a : b; }
-
-  /* ---------- cálculo (funções puras) ---------- */
-  function solve(meta, horas, ciclo, cap, ef) {
-    var vf = horas * 60 * ef / ciclo;
-    var vi = Math.floor(vf + 1e-9);
-    var viag = Math.ceil(meta / cap - 1e-9);
-    return { vf: vf, vi: vi, viag: viag, cbsFrac: Math.ceil(viag / vf - 1e-9), cbsInt: vi > 0 ? Math.ceil(viag / vi) : null };
-  }
-  function pick(s, mode) {
-    if (mode === 'int' && s.cbsInt !== null) return { cbs: s.cbsInt, per: s.vi, forced: false };
-    return { cbs: s.cbsFrac, per: s.vf, forced: mode === 'int' };
-  }
-
   function esc(t) { return String(t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-
-  function readNums(v, keys) {
-    var n = {}, inv = {};
-    keys.forEach(function (k) {
-      n[k] = parse(v[k]);
-      if (String(v[k] == null ? '' : v[k]).trim() !== '' && isNaN(n[k])) inv[k] = 1;
-    });
-    if (isNaN(n.erro)) n.erro = 0;
-    if (isNaN(n.res)) n.res = 0;
-    if (isNaN(n.ef)) n.ef = 100;
-    if (!(n.horas > 0)) inv.horas = 1;
-    if (!(n.meta > 0)) inv.meta = 1;
-    if (!(n.cap > 0)) inv.cap = 1;
-    if (!(n.ef > 0 && n.ef <= 100)) inv.ef = 1;
-    if (!(n.erro >= 0 && n.erro <= 100)) inv.erro = 1;
-    if (!(n.res >= 0 && n.res <= 100)) inv.res = 1;
-    if (!isNaN(n.frota) && n.frota < 0) inv.frota = 1;
-    return { n: n, inv: inv };
-  }
-  function hasKeys(o) { for (var k in o) return true; return false; }
-
-  function analyze(v) {
-    var r = readNums(v, ['ciclo', 'erro', 'horas', 'meta', 'cap', 'ef', 'res', 'frota', 'real', 'dec']), n = r.n, inv = r.inv;
-    if (!(n.ciclo > 0)) inv.ciclo = 1;
-    ['real', 'dec'].forEach(function (k) { if (!isNaN(n[k]) && n[k] < 0) inv[k] = 1; });
-    if (hasKeys(inv)) return { ok: false, invalid: inv };
-
-    var un = v.un === 'min' ? 'min' : 'h', mode = v.modo === 'frac' ? 'frac' : 'int', ef = n.ef / 100;
-    var cicloBase = n.ciclo * (un === 'h' ? 60 : 1);
-    var cicloEf = cicloBase * (1 + n.erro / 100);
-    var sol = solve(n.meta, n.horas, cicloEf, n.cap, ef);
-    var c = pick(sol, mode);
-    var a = { ok: true, invalid: {}, n: n, un: un, mode: mode, ef: ef, cicloBase: cicloBase, cicloEf: cicloEf, sol: sol, c: c };
-    a.escalar = c.cbs + Math.ceil(c.cbs * n.res / 100 - 1e-9);
-    a.capFrota = c.cbs * c.per * n.cap;
-
-    a.fleet = null;
-    if (n.frota > 0) {
-      var N = Math.round(n.frota);
-      var rounds = (mode === 'int' && !c.forced) ? Math.ceil(sol.viag / N) : sol.viag / N;
-      var hClose = rounds * cicloEf / 60 / ef;
-      var capF = N * c.per * n.cap;
-      a.fleet = { N: N, capF: capF, ok: N >= c.cbs, faltaT: Math.max(0, n.meta - capF), faltaCb: Math.max(0, c.cbs - N), hClose: hClose, extra: hClose - n.horas };
-    }
-
-    a.track = null;
-    if (!isNaN(n.real)) {
-      if (!(n.dec > 0)) a.track = { need: 'dec' };
-      else {
-        var hRest = n.horas - n.dec, restante = Math.max(0, n.meta - n.real), ritmo = n.real / n.dec;
-        var t = { ritmo: ritmo, proj: ritmo * n.horas, restante: restante, hRest: hRest, done: restante === 0, over: hRest <= 0 && restante > 0, ritmoNec: hRest > 0 ? restante / hRest : null };
-        t.onTrack = t.proj >= n.meta - 1e-6;
-        if (!t.done && hRest > 0) {
-          var c2 = pick(solve(restante, hRest, cicloEf, n.cap, ef), mode);
-          t.cbsRest = c2.cbs;
-          t.faltaCb = n.frota > 0 ? Math.max(0, c2.cbs - Math.round(n.frota)) : null;
-        }
-        a.track = t;
-      }
-    }
-    return a;
+  /* ciclo em minutos -> texto no formato escolhido (1,47 h ou 1h28) */
+  function fmtC(min, un) {
+    if (un === 'hm') { var tot = Math.round(min), h = Math.floor(tot / 60), m = tot - h * 60; return h ? h + 'h' + (m < 10 ? '0' : '') + m : m + ' min'; }
+    return un === 'h' ? f2.format(min / 60) + ' h' : f1.format(min) + ' min';
   }
 
-  /* Distribui os CBs da frota entre as frentes, proporcional à necessidade de cada uma */
-  function spread(rows, N) {
-    var total = rows.reduce(function (t, x) { return t + x.cbs; }, 0), out = rows.map(function () { return 0; });
-    if (total <= 0) return out;
-    if (N >= total) return rows.map(function (x) { return x.cbs; });
-    var q = rows.map(function (x) { return x.cbs / total * N; }), left = N;
-    q.forEach(function (val, i) { out[i] = Math.min(rows[i].cbs, Math.floor(val)); left -= out[i]; });
-    var ord = q.map(function (val, i) { return { i: i, f: val - Math.floor(val) }; }).sort(function (a, b) { return b.f - a.f || a.i - b.i; });
-    for (var g = 0; g < 1000 && left > 0; g++) {
-      var moved = false;
-      for (var k = 0; k < ord.length && left > 0; k++) {
-        var i = ord[k].i;
-        if (out[i] < rows[i].cbs) { out[i]++; left--; moved = true; }
-      }
-      if (!moved) break;
-    }
-    return out;
-  }
-
-  function analyzeMulti(v) {
-    var r = readNums(v, ['erro', 'horas', 'meta', 'cap', 'ef', 'res', 'frota']), n = r.n, inv = r.inv;
-    var fr = (Array.isArray(v.fronts) && v.fronts.length) ? v.fronts : DEF.fronts;
-    var un = v.un === 'min' ? 'min' : 'h', mode = v.modo === 'frac' ? 'frac' : 'int', metodo = v.metodo === 'share' ? 'share' : 'tons', ef = n.ef / 100;
-    var sem = metodo === 'share' && v.semmeta === '1';
-    if (metodo === 'tons' || sem) delete inv.meta;
-    var rows = fr.map(function (f, i) {
-      var c = parse(f.c), p = parse(f.p), t = parse(f.t);
-      if (!(c > 0)) inv['fc' + i] = 1;
-      if (String(f.p || '').trim() !== '' && !(p >= 0)) inv['fp' + i] = 1;
-      if (String(f.t || '').trim() !== '' && !(t >= 0)) inv['ft' + i] = 1;
-      var cb = (c > 0 ? c : 1) * (un === 'h' ? 60 : 1), ce = cb * (1 + n.erro / 100), vf = n.horas * 60 * ef / ce;
-      return { name: String(f.n || '').trim() || 'Frente ' + (i + 1), cicloBase: cb, cicloEf: ce, vf: vf, vi: Math.floor(vf + 1e-9), p: isNaN(p) ? null : p, t: isNaN(t) ? 0 : t, cbs: 0, share: 0, target: 0 };
-    });
-    var w = null, sumW = 0;
-    if (metodo === 'tons') {
-      n.meta = rows.reduce(function (s, x) { return s + x.t; }, 0);
-      if (!(n.meta > 0)) inv.ft0 = 1;
-    } else {
-      var anyP = rows.some(function (x) { return x.p !== null; });
-      w = rows.map(function (x) { return anyP ? (x.p || 0) : 1; });
-      sumW = w.reduce(function (s, x) { return s + x; }, 0);
-      if (!(sumW > 0)) inv.fp0 = 1;
-    }
-    if (hasKeys(inv)) return { ok: false, invalid: inv };
-
-    if (sem) {
-      /* Sem meta: maximiza a produção total mantendo os percentuais, com os CBs disponíveis */
-      if (!(n.frota > 0)) return { ok: false, invalid: { frota: 1 }, msg: 'Informe os CBs disponíveis para calcular quanto a frota produz no prazo.' };
-      var forced0 = mode === 'int' && rows.every(function (x) { return x.vi === 0; });
-      var N0 = Math.round(n.frota), cc = rows.map(function () { return 0; }), act = [];
-      var aa = rows.map(function (x, i) {
-        var y = ((mode === 'int' && !forced0 && x.vi > 0) ? x.vi : x.vf) * n.cap, sh = w[i] / sumW;
-        if (sh > 0) act.push(i);
-        return sh > 0 ? y / sh : 0;
-      });
-      for (var k0 = 0; k0 < N0; k0++) {
-        var bi = -1, bv = Infinity;
-        act.forEach(function (i) { var val = cc[i] * aa[i]; if (val < bv - 1e-9) { bv = val; bi = i; } });
-        cc[bi]++;
-      }
-      var T = Math.min.apply(null, act.map(function (i) { return cc[i] * aa[i]; }));
-      if (!(T > 0)) return { ok: false, invalid: { frota: 1 }, msg: 'A frota precisa ter ao menos 1 CB para cada frente com percentual maior que zero.' };
-      n.meta = T;
-    }
-
-    var forced = mode === 'int' && rows.every(function (x) { return x.vi === 0; }), notes = [];
-    rows.forEach(function (x, i) {
-      x.noTrip = mode === 'int' && !forced && x.vi === 0;
-      x.per = (mode === 'int' && !forced && !x.noTrip) ? x.vi : x.vf;
-      x.yield = x.per * n.cap;
-      x.share = metodo === 'share' ? w[i] / sumW : x.t / n.meta;
-      x.target = metodo === 'share' ? n.meta * x.share : x.t;
-      if (x.target > 0) {
-        x.fallback = x.noTrip;
-        x.cbs = Math.ceil(x.target / x.yield - 1e-9);
-      }
-      x.trips = x.cbs * x.per; x.tons = x.cbs * x.yield;
-    });
-    if (metodo === 'share' && Math.abs(sumW - 100) > 0.01 && rows.some(function (x) { return x.p !== null; })) notes.push('As parcelas somam ' + f1.format(sumW) + '% e foram ajustadas para 100%.');
-
-    var total = 0, tons = 0, wsum = 0;
-    rows.forEach(function (x) { total += x.cbs; tons += x.tons; wsum += x.cbs * x.cicloBase; });
-    var a = { ok: true, multi: true, semmeta: sem, invalid: {}, n: n, un: un, mode: mode, metodo: metodo, forced: forced, rows: rows, total: total, tons: tons, notes: notes,
-      escalar: total + Math.ceil(total * n.res / 100 - 1e-9), avgCiclo: total > 0 ? wsum / total : 0 };
-    a.noTrip = rows.filter(function (x) { return x.fallback; }).map(function (x) { return x.name; });
-
-    var extra = a.escalar - total;
-    rows.forEach(function (x) { x.res = 0; });
-    if (extra > 0 && total > 0) {
-      var left = extra, fr2 = rows.map(function (x, i) { var q = x.cbs / total * extra; x.res = Math.floor(q); left -= x.res; return { i: i, f: q - Math.floor(q) }; });
-      fr2.sort(function (p, q) { return q.f - p.f || p.i - q.i; });
-      for (var j = 0; j < left; j++) rows[fr2[j % fr2.length].i].res++;
-    }
-
-    a.fleet = null;
-    if (n.frota > 0) {
-      var N = Math.round(n.frota), sp = spread(rows, N), gap = 0, used = 0;
-      sp.forEach(function (c, i) {
-        var x = rows[i], cap = c * x.yield;
-        x.cbsFleet = c; used += c;
-        x.fleetPct = x.target > 0 ? Math.min(100, cap / x.target * 100) : 100;
-        gap += Math.max(0, x.target - cap);
-      });
-      a.fleet = { N: N, used: used, leftover: N - used, ok: gap <= 1e-6, faltaT: gap, capF: n.meta - gap, faltaCb: Math.max(0, total - N) };
-    }
-    return a;
-  }
-  function analyzeAny(v) { return v.tab === 'multi' ? analyzeMulti(v) : analyze(v); }
-  /* ---------- formato do ciclo: Decimal (1,5) ou Horas (1:30) ----------
-     O cálculo trabalha sempre em horas decimais; no formato Horas a tela converte antes. */
-  function parseHM(t) {
-    t = String(t == null ? '' : t).trim().replace(/\s+/g, '');
-    if (!t) return NaN;
-    var m = /^(\d+)[:.,hH](\d{1,2})(min)?$/.exec(t);
-    if (m) { var mm = Number(m[2]); return mm < 60 ? Number(m[1]) + mm / 60 : NaN; }
-    if (/^\d+[hH]?$/.test(t)) return parseInt(t, 10);
-    return NaN;
-  }
-  function toHM(hDec) { var tot = Math.round(hDec * 60), h = Math.floor(tot / 60), m = tot - h * 60; return h + ':' + (m < 10 ? '0' : '') + m; }
-  function hmToDec(t) { var x = parseHM(t); if (isNaN(x)) return String(t == null ? '' : t).trim() ? 'x' : ''; return String(x); }
-  function toCore(v) {
-    if (!v || v.un !== 'hm') return v;
-    var o = Object.assign({}, v, { un: 'h', ciclo: hmToDec(v.ciclo) });
-    o.fronts = (v.fronts || []).map(function (f) { return Object.assign({}, f, { c: hmToDec(f.c) }); });
-    return o;
-  }
-  /* ---------- disponibilidade física (DF) e utilização (UF) ----------
-     UF reduz as horas efetivas de cada CB (entra junto com a eficiência).
-     DF reduz os CBs que de fato rodam: CBs a escalar = CBs necessários ÷ DF; a frota informada roda frota × DF. */
-  function pct(t) { var x = parse(t); return String(t == null ? '' : t).trim() === '' ? 100 : x; }
-  function readDU(v) {
-    var df = pct(v.df), uf = pct(v.uf), inv = {};
-    if (!(df > 0 && df <= 100)) inv.df = 1;
-    if (!(uf > 0 && uf <= 100)) inv.uf = 1;
-    return { df: df / 100, uf: uf / 100, inv: inv };
-  }
-  function frotaOn(v) { return v.cmp === '1' || (v.tab === 'multi' && v.metodo === 'share' && v.semmeta === '1'); }
-  function toCoreDU(v, d) {
-    if (!frotaOn(v)) v = Object.assign({}, v, { frota: '' });
-    var o = toCore(v), ef = pct(v.ef), fr = parse(v.frota);
-    o = Object.assign({}, o);
-    if (!d.inv.uf && ef > 0 && ef <= 100) o.ef = fmtIn(ef * d.uf);
-    if (!d.inv.df && fr > 0) o.frota = String(Math.floor(fr * d.df + 1e-9));
-    return o;
-  }
-  function spreadExtra(rows, total, extra) {
-    rows.forEach(function (x) { x.res = 0; });
-    if (!(extra > 0 && total > 0)) return;
-    var left = extra, q = rows.map(function (x, i) { var y = x.cbs / total * extra; x.res = Math.floor(y); left -= x.res; return { i: i, f: y - Math.floor(y) }; });
-    q.sort(function (p, r) { return r.f - p.f || p.i - r.i; });
-    for (var j = 0; j < left; j++) rows[q[j % q.length].i].res++;
-  }
-  function postDU(a, v, d) {
-    if (v && v.un === 'hm') a.un = 'hm';
-    if (!a.ok) { if (Object.keys(d.inv).length) { a.invalid = Object.assign({}, a.invalid, d.inv); delete a.msg; } return a; }
-    if (Object.keys(d.inv).length) return { ok: false, invalid: d.inv };
-    var ef = pct(v.ef), fr = frotaOn(v) ? parse(v.frota) : NaN, need = a.multi ? a.total : a.c.cbs;
-    a.df = d.df; a.uf = d.uf; a.n.ef = ef; a.need = need;
-    a.cbsDF = Math.ceil(need / d.df - 1e-9);
-    a.escalar = a.cbsDF + Math.ceil(need * a.n.res / 100 - 1e-9);
-    if (a.multi) spreadExtra(a.rows, need, a.escalar - need);
-    if (fr > 0) a.n.frota = fr;
-    if (a.fleet && fr > 0) { a.fleet.Nop = a.fleet.N; a.fleet.N = Math.round(fr); a.fleet.df = d.df; a.fleet.faltaCb = Math.max(0, a.cbsDF - a.fleet.N); }
-    if (a.track && a.track.cbsRest != null && fr > 0) a.track.faltaCb = Math.max(0, Math.ceil(a.track.cbsRest / d.df - 1e-9) - Math.round(fr));
-    return a;
-  }
-  var coreAnalyze = analyze, coreMulti = analyzeMulti, coreFmtC = fmtC;
-  analyze = function (v) { var d = readDU(v); return postDU(coreAnalyze(toCoreDU(v, d)), v, d); };
-  analyzeMulti = function (v) { var d = readDU(v); return postDU(coreMulti(toCoreDU(v, d)), v, d); };
   function fN(fl) { return '<b>' + f0.format(fl.N) + ' ' + plural(fl.N, 'CB', 'CBs') + '</b>' + (fl.Nop != null && fl.Nop !== fl.N ? ' (' + f0.format(fl.Nop) + ' rodando com DF de ' + f0.format(fl.df * 100) + '%)' : ''); }
   function escWhy(a) {
     var p = [];
@@ -1165,11 +1171,6 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
   function escHtml(a) { return 'Com <b>' + escWhy(a) + '</b>, escale <b>' + f0.format(a.escalar) + ' CBs</b> para ter ' + f0.format(a.need) + ' rodando.'; }
   function escTxt(a) { return a.escalar !== a.need ? ' (escalar ' + f0.format(a.escalar) + ' com ' + escWhy(a) + ')' : ''; }
   function duTxt(a) { return (a.df < 1 ? ' · DF ' + f0.format(a.df * 100) + '%' : '') + (a.uf < 1 ? ' · UF ' + f0.format(a.uf * 100) + '%' : ''); }
-  fmtC = function (min, un) {
-    if (un !== 'hm') return coreFmtC(min, un);
-    var tot = Math.round(min), h = Math.floor(tot / 60), m = tot - h * 60;
-    return h ? h + 'h' + (m < 10 ? '0' : '') + m : m + ' min';
-  };
 
 
   /* ---------- ajudantes de tela (só tocam o DOM quando o conteúdo muda) ---------- */
