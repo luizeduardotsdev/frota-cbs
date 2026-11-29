@@ -354,6 +354,17 @@
   .dlg-foot { gap: 8px; }
   .adv-on { margin-left: 8px; font-size: 13px; font-weight: 600; color: var(--primary); }
   .adv-on:empty { display: none; }
+  .welcome { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; margin: 0 0 16px; border: 1px solid var(--line); border-left: 3px solid var(--primary); border-radius: 4px; background: var(--surface); }
+  .welcome p { margin: 0; flex: 1 1 240px; font-size: 14.5px; }
+  .w-act { display: flex; gap: 8px; flex-wrap: wrap; }
+  .help { display: inline-grid; place-items: center; width: 44px; height: 44px; margin: -12px -12px -12px -8px; padding: 0; border: 0; background: transparent; cursor: pointer; vertical-align: middle; color: var(--muted); font: inherit; }
+  .help span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid currentColor; font: 700 12px/1 var(--font); letter-spacing: 0; text-transform: none; }
+  .help:hover { color: var(--primary); }
+  h2 .help { margin-left: -4px; }
+  .panel .calc-link { align-self: center; color: var(--panel-muted); font-size: 13.5px; font-weight: 500; }
+  .panel .calc-link:hover { color: var(--panel-ink); }
+  .doc dt.flash { animation: flash 1.6s ease-out; border-radius: 4px; }
+  @keyframes flash { 0%, 30% { background: rgba(245, 160, 74, .28); } 100% { background: transparent; } }
   .linkbtn { font: inherit; font-weight: 600; text-decoration: underline; background: none; border: 0; color: inherit; min-height: 44px; padding: 0 8px; cursor: pointer; }
   .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); z-index: 80; display: flex; align-items: center; gap: 12px; background: var(--panel); color: var(--panel-ink); border: 1px solid var(--line2); padding: 6px 8px 6px 16px; border-radius: 4px; font-size: 14.5px; max-width: calc(100vw - 32px); min-height: 48px; box-shadow: 0 6px 24px rgba(0, 0, 0, .3); }
   .toast button { font: inherit; font-weight: 700; min-height: 44px; padding: 0 14px; border: 0; border-radius: 4px; background: transparent; color: var(--hi); text-decoration: underline; cursor: pointer; }
@@ -448,6 +459,11 @@
     </div>
   </div>
 
+    <div class="welcome calc-only" id="welcome" role="region" aria-label="Boas-vindas" hidden>
+      <p><b>Primeira vez aqui?</b> Veja em 2 minutos como usar o Dimensionador e o que cada número quer dizer.</p>
+      <div class="w-act"><button type="button" class="btn primary" id="w-docs">Ler a documentação</button><button type="button" class="btn" id="w-close">Agora não</button></div>
+    </div>
+
   <div class="layout calc-only">
     <section class="card" id="sec-fr" data-view="multi" aria-labelledby="h-fr">
       <div class="card-h">
@@ -466,7 +482,7 @@
         <label for="meta2">Meta total</label>
         <div class="stp plain"><input id="meta2" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next"><span class="sfx">t</span></div>
       </div>
-      <label class="sw" id="f-semmeta" for="semmeta"><input type="checkbox" id="semmeta"><span>Não tenho meta no prazo<small>Mostra quanto a sua frota produz no prazo, mantendo o % de cada frente.</small></span></label>
+      <label class="sw" id="f-semmeta" for="semmeta"><input type="checkbox" id="semmeta"><span>Não tenho meta no prazo <button type="button" class="help" data-help="doc-semmeta" aria-label="Ajuda: não tenho meta no prazo" title="Ver na documentação"><span aria-hidden="true">?</span></button><small>Mostra quanto a sua frota produz no prazo, mantendo o % de cada frente.</small></span></label>
       <div class="fr-list" id="fr-list"></div>
       <div class="fr-foot"><p id="fr-total"></p><button type="button" class="btn" id="fr-add">+ Adicionar frente</button></div>
     </section>
@@ -490,7 +506,7 @@
           <div class="stp"><button type="button" class="st" tabindex="-1" data-bump="-1" data-for="horas" aria-label="Diminuir o prazo">−</button><input id="horas" data-step="0.5" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next"><button type="button" class="st" tabindex="-1" data-bump="1" data-for="horas" aria-label="Aumentar o prazo">+</button></div>
         </div>
         <div class="field" id="f-erro">
-          <label for="erro">Margem de erro do ciclo <small>%</small></label>
+          <label for="erro">Margem de erro do ciclo <small>%</small><button type="button" class="help" data-help="doc-margem" aria-label="Ajuda: margem de erro" title="Ver na documentação"><span aria-hidden="true">?</span></button></label>
           <div class="stp"><button type="button" class="st" tabindex="-1" data-bump="-1" data-for="erro" aria-label="Diminuir a margem de erro">−</button><input id="erro" data-step="1" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next"><button type="button" class="st" tabindex="-1" data-bump="1" data-for="erro" aria-label="Aumentar a margem de erro">+</button></div>
         </div>
         <div class="field full" id="f-cmp">
@@ -503,7 +519,7 @@
       </div>
       <input type="hidden" id="un" value="h">
       <fieldset style="margin-top:14px">
-        <span class="legend" id="lg-modo">Regra de cálculo</span>
+        <span class="legend" id="lg-modo">Regra de cálculo <button type="button" class="help" data-help="doc-regra" aria-label="Ajuda: regra de cálculo" title="Ver na documentação"><span aria-hidden="true">?</span></button></span>
         <div class="opts stack" role="radiogroup" aria-labelledby="lg-modo">
           <label class="opt"><input type="radio" name="modo" value="int" checked><span>Viagens completas<small>Conservador. Só conta ciclos fechados no prazo.</small></span></label>
           <label class="opt"><input type="radio" name="modo" value="frac"><span>Viagens fracionadas<small>Teórico. Ciclo contínuo, sem arredondar.</small></span></label>
@@ -513,7 +529,7 @@
         <summary>Ajustes avançados <span class="adv-on" id="adv-on"></span></summary>
         <div class="fields">
           <div class="field">
-            <label for="df">Disponibilidade física <small>DF %</small></label>
+            <label for="df">Disponibilidade física <small>DF %</small><button type="button" class="help" data-help="doc-dfuf" aria-label="Ajuda: DF e UF" title="Ver na documentação"><span aria-hidden="true">?</span></button></label>
             <div class="stp"><button type="button" class="st" tabindex="-1" data-bump="-1" data-for="df" aria-label="Diminuir a disponibilidade física">−</button><input id="df" data-step="1" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next"><button type="button" class="st" tabindex="-1" data-bump="1" data-for="df" aria-label="Aumentar a disponibilidade física">+</button></div>
           </div>
           <div class="field">
@@ -558,6 +574,7 @@
       <div class="actions">
         <button type="button" class="btn primary" id="copy">Copiar resumo</button>
         <p class="hint copy-hint">Texto simples, pronto para colar no WhatsApp, Teams, e-mail ou onde preferir.</p>
+        <button type="button" class="linkbtn calc-link" data-help="doc-calculo">Como este número é calculado</button>
       </div>
     </aside>
 
@@ -680,7 +697,7 @@
         <dl>
           <dt>Meta em toneladas</dt><dd>Cada frente tem a sua própria meta. A meta total é a soma delas.</dd>
           <dt>Meta em % do total</dt><dd>Você define a meta total e o percentual de cada frente, por exemplo 50% rejeito e 50% estéril. Parcelas em branco dividem a meta igualmente. Se a soma não der 100%, o app ajusta e avisa.</dd>
-          <dt>Não tenho meta no prazo</dt><dd>Disponível no modo em %. Em vez de pedir uma meta, o app calcula quanto a sua frota produz no prazo mantendo os percentuais. Exige informar os CBs disponíveis, que aparecem sozinhos nesse caso.</dd>
+          <dt id="doc-semmeta">Não tenho meta no prazo</dt><dd>Disponível no modo em %. Em vez de pedir uma meta, o app calcula quanto a sua frota produz no prazo mantendo os percentuais. Exige informar os CBs disponíveis, que aparecem sozinhos nesse caso.</dd>
           <dt>CBs por frente</dt><dd>Aparecem na linha de cada frente, no painel de resultado, na faixa fixa do celular e na tabela por frente.</dd>
           <dt>Divisão da frota</dt><dd>Com <em>Comparar com a minha frota</em> ligado, a frota é dividida entre as frentes na proporção da necessidade de cada uma.</dd>
           <dt>Até 8 frentes</dt><dd>Adicione ou remova frentes. Cada uma tem cor própria, que acompanha a frente no painel e na barra de divisão.</dd>
@@ -697,10 +714,10 @@
         </dl>
         <h3>Em qualquer tópico</h3>
         <dl>
-          <dt>Ciclo por trecho</dt><dd>Monta o ciclo somando fila e manobra na carga, carregamento, viagem cheio, fila e basculamento na descarga e viagem vazio, em minutos. Mostra o peso de cada trecho e destaca o maior, que é onde ganhar tempo devolve mais CBs. Os trechos ficam salvos junto com a frente.</dd>
-          <dt>Disponibilidade física (DF) e utilização (UF)</dt><dd>Ficam em <em>Ajustes avançados</em>, para métricas mais próximas da operação. A UF reduz as horas em que cada CB roda e por isso aumenta os CBs necessários. A DF diz quantos CBs da frota estão liberados: o app mostra quantos escalar para ter os necessários rodando e compara a sua frota já descontada a DF.</dd>
-          <dt>Margem de erro do ciclo</dt><dd>Percentual somado ao ciclo para cobrir variações. Use 0 para calcular sem margem.</dd>
-          <dt>Regra de cálculo</dt><dd><em>Viagens completas</em> só conta ciclos fechados no prazo e é a opção conservadora. <em>Viagens fracionadas</em> usa o ciclo contínuo, sem arredondar, e dá o piso teórico.</dd>
+          <dt id="doc-trecho">Ciclo por trecho</dt><dd>Monta o ciclo somando fila e manobra na carga, carregamento, viagem cheio, fila e basculamento na descarga e viagem vazio, em minutos. Mostra o peso de cada trecho e destaca o maior, que é onde ganhar tempo devolve mais CBs. Os trechos ficam salvos junto com a frente.</dd>
+          <dt id="doc-dfuf">Disponibilidade física (DF) e utilização (UF)</dt><dd>Ficam em <em>Ajustes avançados</em>, para métricas mais próximas da operação. A UF reduz as horas em que cada CB roda e por isso aumenta os CBs necessários. A DF diz quantos CBs da frota estão liberados: o app mostra quantos escalar para ter os necessários rodando e compara a sua frota já descontada a DF.</dd>
+          <dt id="doc-margem">Margem de erro do ciclo</dt><dd>Percentual somado ao ciclo para cobrir variações. Use 0 para calcular sem margem.</dd>
+          <dt id="doc-regra">Regra de cálculo</dt><dd><em>Viagens completas</em> só conta ciclos fechados no prazo e é a opção conservadora. <em>Viagens fracionadas</em> usa o ciclo contínuo, sem arredondar, e dá o piso teórico.</dd>
           <dt>Ajustes avançados</dt><dd>Disponibilidade física (DF), utilização (UF), carga por CB (35 t por padrão), eficiência e reserva técnica. Fechados, eles não atrapalham um cálculo rápido de base; quando algum valor sai do padrão, ele aparece ao lado do título. Eficiência desconta paradas, troca de turno e refeição do tempo disponível. Use 100% se o ciclo já embute isso. A reserva técnica soma CBs extras para manutenção.</dd>
           <dt>Cenários</dt><dd>Guarda até 12 conjuntos de valores com nome, como Turno A ou Chuva, para carregar com um toque.</dd>
           <dt>Copiar resumo</dt><dd>Copia um resumo em texto simples com a meta, o ciclo, os CBs necessários e a situação da frota. Cola do mesmo jeito em qualquer aplicativo de mensagem ou e-mail.</dd>
@@ -799,8 +816,8 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
   </div>
 </div>
 
-<dialog id="dlg-tr" class="dlg-tr" aria-labelledby="h-tr">
-  <h2 id="h-tr">Montar ciclo por trecho</h2>
+<dialog id="dlg-tr" class="dlg-tr" aria-labelledby="h-trc">
+  <h2 id="h-trc">Montar ciclo por trecho <button type="button" class="help" data-help="doc-trecho" aria-label="Ajuda: ciclo por trecho" title="Ver na documentação"><span aria-hidden="true">?</span></button></h2>
   <p class="hint"><b id="tr-for">Frente</b>. Informe cada trecho em minutos; a soma vira o ciclo.</p>
   <p class="hint" id="tr-was"></p>
   <div class="fields tr-fields">
@@ -1748,6 +1765,7 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
     else { document.body.dataset.view = 'calc'; document.body.dataset.tab = v; $('meta2').value = $('meta').value; }
     syncTabs();
     if (!fromHash) setHash(HASH[v]);
+    if (v === 'docs' && $('welcome')) dismissWelcome();
     if (v !== was) {
       try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch (e) { window.scrollTo(0, 0); }
       if (!reduce) { document.body.classList.remove('fade-in'); void document.body.offsetWidth; document.body.classList.add('fade-in'); }
@@ -1769,6 +1787,27 @@ frota rodando       = CBs disponíveis × DF                   (arredonda para b
     if (a) { e.preventDefault(); scrollDoc(a.dataset.go); try { location.hash = a.dataset.go; } catch (x) {} }
   });
   window.addEventListener('hashchange', function () { route(false); });
+
+  /* ---------- ajuda: faixa de boas-vindas e botões "?" ---------- */
+  var KEY_WEL = 'dfcb:welcome';
+  function dismissWelcome() { sset(KEY_WEL, '1'); show('welcome', false); }
+  function openHelp(id) {
+    var d = document.querySelector('dialog[open]'); if (d) { try { d.close(); } catch (e) { d.removeAttribute('open'); } }
+    setView('docs');
+    setTimeout(function () {
+      var el = $(id); if (!el) return;
+      scrollDoc(id);
+      el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+    }, 30);
+  }
+  show('welcome', sget(KEY_WEL) !== '1');
+  $('w-docs').addEventListener('click', function () { dismissWelcome(); openHelp('doc-uso'); });
+  $('w-close').addEventListener('click', dismissWelcome);
+  document.addEventListener('click', function (e) {
+    var h = e.target.closest && e.target.closest('[data-help]');
+    if (!h) return;
+    e.preventDefault(); e.stopPropagation(); openHelp(h.dataset.help);
+  }, true);
   $('sch').addEventListener('toggle', function () { if (this.open) paintSchedule(); });
 
   /* ---------- frentes ---------- */
